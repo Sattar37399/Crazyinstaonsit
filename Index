@@ -1,0 +1,91 @@
+addEventListener("fetch", e => e.respondWith(handle(e.request)));
+
+async function handle(req) {
+  const u = new URL(req.url);
+  const name = u.searchParams.get("username");
+  if (!name) return j({ error: "missing_username", usage: "/info?username=<name>" }, 400);
+
+  try {
+    const r = await fetch(`https://i.instagram.com/api/v1/users/web_profile_info/?username=${name}`, {
+      headers: {
+        "User-Agent": "Mozilla/5.0",
+        "x-ig-app-id": "936619743392459",
+        "Accept": "application/json",
+        "Referer": `https://www.instagram.com/${name}/`
+      }
+    });
+
+    if (r.status === 404) return j({ error: "not_found" }, 404);
+    if (!r.ok) return j({ error: "http_error", code: r.status }, 400);
+
+    const d = await r.json();
+    const udata = d?.data?.user;
+    if (!udata) return j({ error: "invalid_response", message: "User data not found in API response" }, 400);
+
+    const m = udata.edge_owner_to_timeline_media?.edges || [];
+    const recent = Array.isArray(m) ? m.slice(0, 8).map(x => {
+      const n = x.node || x;
+      return {
+        id: n.id,
+        code: n.shortcode,
+        img: n.display_url,
+        cap: n.edge_media_to_caption?.edges?.[0]?.node?.text || null,  // Fixed: Access first edge properly
+        video_url: n.video_url || null,
+        location: n.location?.name || null,
+        taken_at: n.taken_at_timestamp || null,
+        likes: n.edge_liked_by?.count || 0,
+        comments: n.edge_media_to_comment?.count || 0,
+        is_video: n.is_video || false
+      };
+    }) : [];
+
+    // Business address details
+    const businessAddress = udata.business_address || {};
+    const address = {
+      street: businessAddress.street_address || null,
+      city: businessAddress.city_name || null,
+      zip: businessAddress.zip_code || null,
+      country: businessAddress.country_name || null
+    };
+
+    return j({
+      id: udata.id,
+      username: udata.username,
+      name: udata.full_name,
+      bio: udata.biography,
+      verified: udata.is_verified,
+      private: udata.is_private,
+      pic: udata.profile_pic_url_hd || udata.profile_pic_url,
+      followers: udata.edge_followed_by?.count || 0,
+      following: udata.edge_follow?.count || 0,
+      posts: udata.edge_owner_to_timeline_media?.count || 0,
+      link: udata.external_url || null,
+      // Business/creator info
+      is_business: udata.is_business_account || false,
+      business_category: udata.business_category_name || null,
+      business_contact_method: udata.business_contact_method || null,
+      account_type: udata.account_type || 1,  // 1=personal, 2=business, 3=creator
+      is_joined_recently: udata.is_joined_recently || false,
+      // Contact info (business only)
+      public_email: udata.public_email || null,
+      public_phone: udata.public_phone_number || null,
+      // Profile extras
+      pronouns: udata.pronouns || [],
+      // Address (business only)
+      address,
+      // Pagination info for full media
+      has_more_posts: udata.edge_owner_to_timeline_media?.page_info?.has_next_page || false,
+      end_cursor: udata.edge_owner_to_timeline_media?.page_info?.end_cursor || null,
+      recent
+    });
+  } catch (e) {
+    return j({ error: "failed", msg: e.message }, 500);
+  }
+}
+
+function j(o, s = 200) {
+  return new Response(JSON.stringify(o, null, 2), {
+    status: s,
+    headers: { "Content-Type": "application/json" }
+  });
+}
